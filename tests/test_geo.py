@@ -68,7 +68,9 @@ def test_document_roundtrip_and_export(tmp_path, synthetic):
     # map frame: columns 0..400 -> 51.0..51.4 E, rows 0..300 -> 36.0..35.7 N
     p.xticks = [[0, 51.0], [400, 51.4]]
     p.yticks = [[0, 36.0], [300, 35.7]]
-    doc.colors_changed()
+    assert doc.stale
+    doc.classify()
+    assert not doc.stale
     path = doc.save()
     assert path.name == "map.png.pia.toml"
 
@@ -99,3 +101,16 @@ def test_project_ignores_unknown_keys(tmp_path):
     f.write_text('image = "a.png"\neps = 7.5\nfuture = 1\n')
     p = project.load(f)
     assert p.image == "a.png" and p.eps == 7.5
+
+
+def test_classify_is_explicit(tmp_path, synthetic):
+    rgb, truth = synthetic
+    doc = Document(write_map(tmp_path, rgb))
+    doc.project.colors = COLORS[:2].tolist()
+    doc.classify()
+    before = doc.labels.copy()
+    doc.project.colors.append(COLORS[2].tolist())
+    assert doc.stale
+    assert (doc.labels == before).all()  # unchanged until classify()
+    doc.classify()
+    assert doc.labels.max() == 3

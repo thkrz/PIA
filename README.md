@@ -22,10 +22,13 @@ only for vector maps, since rendering adds in-between colours at every edge.
 Workflow in the window:
 
 1. **Pick colour** [C]: click each legend colour, in class order (class 1, 2, ...).
-   The colour is the median of a 5x5 patch.
-2. Set **ΔE00 max**: pixels further from every legend colour stay
-   unclassified (magenta in the *Classes* view) and are filled from their
-   nearest classified neighbour. The status line shows ΔE under the cursor.
+   The colour is the median of a 5x5 patch. While a picking tool is active, a
+   magnifier beside the cursor outlines the pixel that will be hit.
+2. **Classify** [R], then tune **ΔE00 max** (the preview follows the slider):
+   pixels further from every legend colour stay unclassified (magenta in the
+   *Classes* view) and are filled from their nearest classified neighbour.
+   The status line shows ΔE under the cursor. Changing the colours marks the
+   Classify button; nothing is reclassified until you press it.
 3. **Mask**: `auto` takes the largest connected classified region after
    closing small gaps and filling holes; correct it with polygons
    (**Mask +** [A], **Mask -** [S], Enter closes, Backspace removes a vertex).

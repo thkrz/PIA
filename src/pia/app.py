@@ -16,7 +16,7 @@ from .document import Document
 
 TOOLS = [  # name, key, label, hint
     ("view", imgui.Key.escape, "View", "drag to pan, wheel to zoom, double-click to fit"),
-    ("color", imgui.Key.c, "Pick colour", "click a legend colour; classes are numbered in picking order"),
+    ("color", imgui.Key.c, "Pick colour", "click legend colours in class order, then Classify [R]"),
     ("x", imgui.Key.x, "X tick", "click a vertical graticule line or tick, then enter its X / longitude"),
     ("y", imgui.Key.y, "Y tick", "click a horizontal graticule line or tick, then enter its Y / latitude"),
     ("point", imgui.Key.p, "Point", "click a point of known X and Y"),
@@ -52,7 +52,11 @@ class App:
         self.tool = "view"
         self.view = 1 if doc.project.colors else 0
         self.dim = True  # darken outside the mask
+        self.loupe = True  # magnifier next to the cursor while a picking tool is active
         self.texture = None
+        self.shown = None  # RGBA array currently in the texture
+        self.loupe_texture = None
+        self.loupe_key = None
         self.dirty = True
         self.fit = True
         self.modified = False
@@ -70,7 +74,7 @@ class App:
     # --- state changes
 
     def changed(self, what: str | None = None) -> None:
-        """Mark the project modified; what in {colors, eps, mask, edits} invalidates derived rasters."""
+        """Mark the project modified; what in {eps, mask, edits} invalidates derived rasters."""
         if what:
             getattr(self.doc, f"{what}_changed")()
             self.dirty = True
@@ -85,6 +89,13 @@ class App:
             self.message = f"wrote {self.doc.export().name}"
         except Exception as e:  # show, don't crash the GUI
             self.message = f"export failed: {e}"
+        self.dirty = True  # export classifies with the current colours
+
+    def classify(self) -> None:
+        self.doc.classify()
+        self.dirty = True
+        if self.view == 0:
+            self.set_view(1)
 
     # --- frame
 
@@ -120,6 +131,8 @@ class App:
         for name, key, *_ in TOOLS:
             if imgui.is_key_pressed(key, False):
                 self.set_tool(name)
+        if imgui.is_key_pressed(imgui.Key.r, False):
+            self.classify()
         for i, key in enumerate([imgui.Key._1, imgui.Key._2, imgui.Key._3]):
             if imgui.is_key_pressed(key, False):
                 self.set_view(i)
@@ -168,6 +181,7 @@ class App:
         ch, self.dim = imgui.checkbox("Dim outside mask", self.dim)
         if ch:
             self.dirty = True
+        _, self.loupe = imgui.checkbox("Magnifier", self.loupe)
 
         if imgui.collapsing_header("Classes", imgui.TreeNodeFlags_.default_open):
             self.classes_panel()
@@ -204,7 +218,15 @@ class App:
                 p.colors.pop(i)
             else:
                 p.colors[i - 1], p.colors[i] = p.colors[i], p.colors[i - 1]
-            self.changed("colors")
+            self.changed()
+        stale = self.doc.stale
+        if stale:
+            imgui.push_style_color(imgui.Col_.button, ImVec4(0.75, 0.45, 0.05, 1))
+        if imgui.button("Classify [R]"):
+            self.classify()
+        if stale:
+            imgui.pop_style_color()
+            imgui.set_item_tooltip("colours changed since the last classification")
 
     def mask_panel(self) -> None:
         p = self.p
@@ -285,7 +307,7 @@ class App:
     # --- image
 
     def display(self) -> np.ndarray:
-        doc, colors = self.doc, np.array(self.doc.project.colors, dtype=np.uint8).reshape(-1, 3)
+        doc, colors = self.doc, np.array(self.doc.classes, dtype=np.uint8).reshape(-1, 3)
         rgb = doc.rgb
         if self.view == 1 and len(colors):
             rgb = np.vstack([UNCLASSIFIED, colors]).astype(np.uint8)[doc.labels]
@@ -298,7 +320,9 @@ class App:
 
     def image_plot(self) -> None:
         if self.dirty or self.texture is None:
-            self.texture = hello_imgui.create_texture_gpu_from_rgba_data(self.display())
+            self.shown = self.display()
+            self.texture = hello_imgui.create_texture_gpu_from_rgba_data(self.shown)
+            self.loupe_key = None
             self.dirty = False
         h, w = self.doc.shape
         if self.fit:
@@ -306,6 +330,8 @@ class App:
             self.fit = False
         size = ImVec2(-1, -imgui.get_frame_height_with_spacing())
         flags = implot.Flags_.equal | implot.Flags_.no_legend | implot.Flags_.no_mouse_text
+        if self.tool != "view":
+            flags |= implot.Flags_.crosshairs
         if not implot.begin_plot("##map", size, flags):
             return
         implot.setup_axes("", "", 0, implot.AxisFlags_.invert)
@@ -319,7 +345,46 @@ class App:
         )
         self.overlays()
         self.mouse()
+        if self.loupe and self.cursor and self.tool != "view":
+            self.magnifier()
         implot.end_plot()
+
+    def magnifier(self, r: int = 10, scale: int = 12) -> None:
+        """Enlarged (2r+1)^2 pixel neighbourhood of the cursor, drawn beside it."""
+        x, y = self.cursor
+        col, row = math.floor(x), math.floor(y)
+        if self.loupe_key != (col, row):
+            h, w = self.doc.shape
+            n = 2 * r + 1
+            patch = np.full((n, n, 4), (40, 40, 40, 255), dtype=np.uint8)
+            r0, c0 = row - r, col - r
+            rs, cs = slice(max(r0, 0), min(r0 + n, h)), slice(max(c0, 0), min(c0 + n, w))
+            if rs.start < rs.stop and cs.start < cs.stop:
+                patch[rs.start - r0 : rs.stop - r0, cs.start - c0 : cs.stop - c0] = self.shown[rs, cs]
+            big = np.ascontiguousarray(patch.repeat(scale, axis=0).repeat(scale, axis=1))
+            self.loupe_texture = hello_imgui.create_texture_gpu_from_rgba_data(big)
+            self.loupe_key = (col, row)
+        size = (2 * r + 1) * scale
+        # beside the cursor, flipped to the other side near the plot edges
+        m = imgui.get_mouse_pos()
+        pos, psz = implot.get_plot_pos(), implot.get_plot_size()
+        gap = 24
+        ox = m.x + gap if m.x + gap + size < pos.x + psz.x else m.x - gap - size
+        oy = m.y + gap if m.y + gap + size < pos.y + psz.y else m.y - gap - size
+        dl = imgui.get_foreground_draw_list()
+        o, e = ImVec2(ox, oy), ImVec2(ox + size, oy + size)
+        dl.add_image(imgui.ImTextureRef(self.loupe_texture.texture_id()), o, e)
+        dl.add_rect(o, e, imgui.get_color_u32(ImVec4(1, 1, 1, 1)), thickness=1.5)
+        # the pixel under the cursor, and the exact cursor position (sub-pixel)
+        black, white = imgui.get_color_u32(ImVec4(0, 0, 0, 1)), imgui.get_color_u32(ImVec4(1, 1, 1, 1))
+        a = ImVec2(ox + r * scale, oy + r * scale)
+        b = ImVec2(a.x + scale, a.y + scale)
+        dl.add_rect(a, b, black, thickness=3)
+        dl.add_rect(a, b, white, thickness=1)
+        cx = ox + (x - col + r) * scale
+        cy = oy + (y - row + r) * scale
+        dl.add_line(ImVec2(cx, oy), ImVec2(cx, oy + size), black, 1)
+        dl.add_line(ImVec2(ox, cy), ImVec2(ox + size, cy), black, 1)
 
     def overlays(self) -> None:
         p = self.p
@@ -366,9 +431,7 @@ class App:
         match self.tool:
             case "color" if inside:
                 self.p.colors.append(classify.pick(self.doc.rgb, row, col).tolist())
-                self.changed("colors")
-                if self.view == 0:
-                    self.set_view(1)
+                self.changed()
             case "x":
                 self.ask(("x", x))
             case "y":
@@ -395,7 +458,7 @@ class App:
         if 0 <= col < w and 0 <= row < h:
             r, g, b = self.doc.rgb[row, col]
             s += f"   rgb({r}, {g}, {b})"
-            if self.p.colors:
+            if self.doc.classes:
                 k, d = self.doc.classifier.nearest(row, col)
                 s += f"   class {k}" if d < self.p.eps else f"   unclassified, nearest {k}"
                 s += f"  ΔE {d:.1f}"

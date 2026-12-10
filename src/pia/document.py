@@ -34,18 +34,26 @@ class Document:
             image = path
         self.rgb = read_rgb(image)
         self.classifier = classify.Classifier(self.rgb)
-        self.classifier.seeds(np.array(self.project.colors).reshape(-1, 3))
-        self._labels = self._base = self._mask = self._result = None
+        self.classify()
 
     @property
     def shape(self) -> tuple[int, int]:
         return self.rgb.shape[:2]
 
-    # --- changes; each invalidates what depends on it
+    # --- classification uses the colours as of the last classify()
 
-    def colors_changed(self) -> None:
-        self.classifier.seeds(np.array(self.project.colors).reshape(-1, 3))
+    def classify(self) -> None:
+        """Apply the project colours to the classifier."""
+        self.classes = [list(c) for c in self.project.colors]
+        self.classifier.seeds(np.array(self.classes).reshape(-1, 3))
         self._labels = self._base = self._mask = self._result = None
+
+    @property
+    def stale(self) -> bool:
+        """Colours changed since the last classify()."""
+        return self.classes != self.project.colors
+
+    # --- changes; each invalidates what depends on it
 
     def eps_changed(self) -> None:
         self._labels = self._base = self._mask = self._result = None
@@ -100,6 +108,8 @@ class Document:
 
     def export(self, path: str | Path | None = None) -> Path:
         path = Path(path) if path else self.path.parent / (Path(self.project.image).stem + ".tif")
+        if self.stale:
+            self.classify()
         src, dst = self.crs()
         geo.export(str(path), self.result, self.gcps(), src, dst, self.cell_size(), self.project.colors)
         return path
