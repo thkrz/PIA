@@ -43,6 +43,13 @@ def xy(a) -> tuple[np.ndarray, np.ndarray]:
     return np.ascontiguousarray(a[:, 0]), np.ascontiguousarray(a[:, 1])
 
 
+def pack(rgb) -> np.ndarray:
+    """RGB colours (..., 3) as one 32-bit RGBA value each, so images are built by plain lookups."""
+    rgb = np.asarray(rgb).astype(np.uint8)
+    alpha = np.full(rgb.shape[:-1] + (1,), 255, dtype=np.uint8)
+    return np.concatenate([rgb, alpha], axis=-1).view(np.uint32)[..., 0]
+
+
 class App:
     def __init__(self, doc: Document):
         self.doc = doc
@@ -50,6 +57,8 @@ class App:
         self.view = 1 if doc.project.colors else 0
         self.dim = True  # darken outside the mask
         self.compare = False  # original beside the current view
+        self.rgba = pack(doc.rgb)
+        self.dark = pack(doc.rgb * 0.35)  # shown outside the mask
         self.textures = []  # one per plot, left to right
         self.panel = 0  # plot the cursor was last in
         self.residual = None  # ΔE00 image of the residual view
@@ -287,37 +296,38 @@ class App:
     # --- image
 
     def display(self) -> np.ndarray:
-        doc, colors = self.doc, np.array(self.doc.classes, dtype=np.uint8).reshape(-1, 3)
-        rgb = doc.rgb
-        if self.view == 1 and len(colors):
-            rgb = np.where(doc.mask[..., None], np.vstack([UNCLASSIFIED, colors]).astype(np.uint8)[doc.labels], rgb)
-        elif self.view == 2 and len(colors):
-            rgb = np.where(doc.mask[..., None], np.vstack([(255, 255, 255), colors]).astype(np.uint8)[doc.result], rgb)
-        elif self.view == 3 and len(colors):
-            rgb = self.residual_rgb()
-        if self.dim and len(colors):
-            rgb = np.where(doc.mask[..., None], rgb, (rgb * 0.35).astype(np.uint8))
-        return rgb
+        """Current view as packed RGBA."""
+        doc = self.doc
+        if not doc.classes:
+            return self.rgba
+        image = self.rgba
+        if self.view == 1:
+            image = pack([UNCLASSIFIED, *doc.classes])[doc.labels]
+        elif self.view == 2:
+            image = pack([(255, 255, 255), *doc.classes])[doc.result]
+        elif self.view == 3:
+            image = self.residual_rgba()
+        return np.where(doc.mask, image, self.dark if self.dim else self.rgba)
 
-    def residual_rgb(self) -> np.ndarray:
+    def residual_rgba(self) -> np.ndarray:
         """ΔE00 between the original and the assigned legend colour, on a colour scale."""
         doc = self.doc
         self.residual = doc.classifier.residual(doc.result)
         valid = doc.result > 0
         if not valid.any():
             self.residual_info = "nothing classified"
-            return doc.rgb
+            return self.rgba
         filled = (doc.labels[valid] == 0).mean()
         self.residual_info = f"median ΔE {np.median(self.residual[valid]):.1f}, {filled:.1%} filled by neighbours"
         lut = [implot.sample_colormap(i / 255, implot.Colormap_.viridis) for i in range(256)]
-        lut = (np.array([(c.x, c.y, c.z) for c in lut]) * 255).astype(np.uint8)
+        lut = pack(np.array([(c.x, c.y, c.z) for c in lut]) * 255)
         i = np.clip(np.nan_to_num(self.residual) / RESIDUAL_MAX * 255, 0, 255).astype(np.uint8)
-        return np.where(valid[..., None], lut[i], doc.rgb)
+        return lut[i]
 
     def image_plot(self) -> None:
         if self.dirty:
-            images = [self.doc.rgb, self.display()] if self.compare else [self.display()]
-            images = [np.dstack([im, np.full(im.shape[:2], 255, np.uint8)]) for im in images]
+            images = [self.rgba, self.display()] if self.compare else [self.display()]
+            images = [im.view(np.uint8).reshape(*im.shape, 4) for im in images]
             self.textures = [hello_imgui.create_texture_gpu_from_rgba_data(im) for im in images]
             self.panel = min(self.panel, len(self.textures) - 1)
             self.dirty = False

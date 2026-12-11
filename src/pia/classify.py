@@ -69,11 +69,11 @@ def fill(labels: NDArray[np.uint8], mask: NDArray[np.bool_]) -> NDArray[np.uint8
 
     Pixels outside the mask become 0.
     """
-    src = np.where(mask, labels, 0)
-    holes = src == 0
-    if holes.all():
-        return src
-    idx = ndimage.distance_transform_edt(holes, return_distances=False, return_indices=True)
-    out = src[tuple(idx)]
-    out[~mask] = 0
+    out = np.where(mask, labels, 0)
+    if not out.any():
+        return out
+    box = ndimage.find_objects(mask.astype(np.uint8))[0]  # the map's extent, the rest stays 0
+    src = out[box]
+    idx = ndimage.distance_transform_edt(src == 0, return_distances=False, return_indices=True)
+    out[box] = np.where(mask[box], src[tuple(idx)], 0)
     return out
