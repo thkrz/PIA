@@ -12,6 +12,7 @@ import numpy as np
 import rasterio
 from numpy.typing import NDArray
 from pyproj import CRS, Transformer
+from pyproj.exceptions import CRSError
 from rasterio.control import GroundControlPoint
 from rasterio.enums import Resampling
 from rasterio.warp import aligned_target, calculate_default_transform, reproject
@@ -52,21 +53,43 @@ def target_crs(src: CRS, g: Sequence[Gcp]) -> CRS:
     return CRS.from_epsg((32600 if lat >= 0 else 32700) + zone)
 
 
-def cell_size(src: CRS, dst: CRS, g: Sequence[Gcp]) -> float:
-    """Pixel size in dst units from an affine fit of the GCPs, rounded for projected CRS."""
+def parse_crs(s: str) -> CRS:
+    try:
+        return CRS.from_user_input(s)
+    except CRSError:
+        raise ValueError(f"unknown CRS '{s}': enter e.g. EPSG:4326") from None
+
+
+def check(g: Sequence[Gcp], src: CRS) -> None:
+    """Raise ValueError if the GCPs cannot georeference an image."""
+    if len(g) < 3:
+        raise ValueError("not enough GCPs: set at least 2 X ticks and 2 Y ticks, or 3 points")
     a = np.asarray(g, dtype=float)
-    if len(a) < 3:
-        raise ValueError("need at least 3 GCPs")
+    for v in (a[:, :2], a[:, 2:]):  # pixel positions, coordinates
+        s = np.linalg.svd(v[1:] - v[0], compute_uv=False)
+        if s[1] <= 1e-6 * s[0]:
+            raise ValueError("GCPs lie on one line: set at least 2 different X ticks and 2 different Y ticks")
+    if src.is_geographic and (np.abs(a[:, 2]).max() > 360 or np.abs(a[:, 3]).max() > 90):
+        raise ValueError(f"coordinates are not degrees, but {src.name} needs degrees: check CRS and GCPs")
+
+
+def pixel_size(src: CRS, dst: CRS, g: Sequence[Gcp]) -> float:
+    """Size of an image pixel in dst units, from an affine fit of the GCPs."""
+    a = np.asarray(g, dtype=float)
     x, y = Transformer.from_crs(src, dst, always_xy=True).transform(a[:, 2], a[:, 3])
+    if not np.isfinite([x, y]).all():
+        raise ValueError(f"GCPs lie outside the area of {dst.name}: check CRS, target and GCPs")
     A = np.column_stack([a[:, 0], a[:, 1], np.ones(len(a))])
     coef, *_ = np.linalg.lstsq(A, np.column_stack([x, y]), rcond=None)
-    c = float(np.sqrt(abs(np.linalg.det(coef[:2]))))
-    if c == 0:
-        raise ValueError("GCPs are collinear")
+    return float(np.sqrt(abs(np.linalg.det(coef[:2]))))
+
+
+def cell_size(pixel: float, dst: CRS) -> float:
+    """Output cell size for a pixel size: rounded to 5 (or 1) units for projected CRS."""
     if dst.is_geographic:
-        return c
-    step = 5.0 if c >= 5 else 1.0
-    return max(step, round(c / step) * step)
+        return pixel
+    step = 5.0 if pixel >= 5 else 1.0
+    return max(step, round(pixel / step) * step)
 
 
 def export(

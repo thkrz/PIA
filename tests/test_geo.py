@@ -49,8 +49,8 @@ def test_target_crs_utm():
 def test_cell_size():
     # 1000 px across 0.1 degree of longitude near 36 N: about 9 m
     g = [(0, 0, 51.0, 36.0), (1000, 0, 51.1, 36.0), (0, 1000, 51.0, 35.9)]
-    c = geo.cell_size(CRS.from_epsg(4326), CRS.from_epsg(32639), g)
-    assert c == 10.0
+    dst = CRS.from_epsg(32639)
+    assert geo.cell_size(geo.pixel_size(CRS.from_epsg(4326), dst, g), dst) == 10.0
 
 
 def write_map(tmp_path, rgb):
@@ -93,7 +93,7 @@ def test_document_roundtrip_and_export(tmp_path, synthetic):
             x, y = t.transform(51.0 + (col + 0.5) * 0.001, 36.0 - (row + 0.5) * 0.001)
             r, c = f.index(x, y)
             assert a[r, c] == truth[row, col] > 0
-        assert f.res[0] == f.res[1] == doc2.cell_size()
+        assert f.res[0] == f.res[1] == doc2.georef()[3]
 
 
 def test_project_ignores_unknown_keys(tmp_path):
@@ -114,3 +114,35 @@ def test_classify_is_explicit(tmp_path, synthetic):
     assert (doc.labels == before).all()  # unchanged until classify()
     doc.classify()
     assert doc.labels.max() == 3
+
+
+X, Y = [[0, 51.0], [400, 51.4]], [[0, 36.0], [300, 35.7]]
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        (dict(colors=[]), "no classes"),
+        (dict(colors=[[0, 0, 255]], eps=1.0), "no pixel matches"),
+        (dict(xticks=[], yticks=[]), "not enough GCPs"),
+        (dict(yticks=Y[:1]), "not enough GCPs"),
+        (dict(xticks=X + [[200, 51.2]], yticks=Y[:1]), "one line"),
+        (dict(xticks=[[0, 51.0], [400, 51.0]]), "one line"),
+        (dict(xticks=[[10, 51.0], [10, 51.4]]), "one line"),
+        (dict(crs="foo"), "unknown CRS 'foo'"),
+        (dict(target_crs="EPSG:99999"), "unknown CRS 'EPSG:99999'"),
+        (dict(xticks=[[0, 532000.0], [400, 572000.0]], yticks=[[0, 3990000.0], [300, 3960000.0]]), "not degrees"),
+        (dict(crs="EPSG:32639"), "smaller than one cell"),
+        (dict(cell_size=1e7), "smaller than one cell"),
+        (dict(cell_size=0.001), "too small"),
+    ],
+)
+def test_export_errors(tmp_path, synthetic, change, message):
+    doc = Document(write_map(tmp_path, synthetic[0]))
+    p = doc.project
+    p.colors, p.xticks, p.yticks = COLORS.tolist(), X, Y
+    for k, v in change.items():
+        setattr(p, k, v)
+    with pytest.raises(ValueError, match=message):
+        doc.export()
+    assert not list(tmp_path.glob("*.tif"))

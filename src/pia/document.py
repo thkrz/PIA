@@ -83,15 +83,20 @@ class Document:
         p = self.project
         return geo.gcps(p.xticks, p.yticks, p.points)
 
-    def crs(self) -> tuple[CRS, CRS]:
-        src = CRS.from_user_input(self.project.crs)
-        dst = self.project.target_crs
-        return src, CRS.from_user_input(dst) if dst else geo.target_crs(src, self.gcps())
-
-    def cell_size(self) -> float:
-        if self.project.cell_size > 0:
-            return self.project.cell_size
-        return geo.cell_size(*self.crs(), self.gcps())
+    def georef(self) -> tuple[list[geo.Gcp], CRS, CRS, float]:
+        """GCPs, source CRS, target CRS and cell size; ValueError says what is missing or wrong."""
+        p, g = self.project, self.gcps()
+        src = geo.parse_crs(p.crs)
+        geo.check(g, src)
+        dst = geo.parse_crs(p.target_crs) if p.target_crs else geo.target_crs(src, g)
+        pixel = geo.pixel_size(src, dst, g)
+        cell = p.cell_size if p.cell_size > 0 else geo.cell_size(pixel, dst)
+        h, w = self.shape
+        if cell > pixel * min(h, w):
+            raise ValueError(f"the map is smaller than one cell ({cell:g}): check cell size, CRS and GCPs")
+        if h * w * (pixel / cell) ** 2 > 1e9:
+            raise ValueError(f"cell size {cell:g} is too small: the output would exceed 1 GB")
+        return g, src, dst, cell
 
     def save(self) -> Path:
         project.save(self.project, self.path)
@@ -101,6 +106,10 @@ class Document:
         path = Path(path) if path else self.path.parent / (Path(self.project.image).stem + ".tif")
         if self.stale:
             self.classify()
-        src, dst = self.crs()
-        geo.export(str(path), self.result, self.gcps(), src, dst, self.cell_size(), self.project.colors)
+        if not self.classes:
+            raise ValueError("no classes: pick the legend colours first [C]")
+        if not self.result.any():
+            raise ValueError("no pixel matches the legend colours: raise ΔE00 max or pick them again")
+        g, src, dst, cell = self.georef()
+        geo.export(str(path), self.result, g, src, dst, cell, self.classes)
         return path

@@ -9,7 +9,6 @@ import sys
 import numpy as np
 from imgui_bundle import hello_imgui, imgui, immapp, implot
 from imgui_bundle.imgui import ImVec2, ImVec4
-from pyproj import CRS
 
 from . import classify, geo
 from .document import Document
@@ -61,6 +60,7 @@ class App:
         self.dirty = True
         self.modified = False
         self.message = ""
+        self.failed = False  # message is an error
         self.cursor = None  # (x, y) pixel coordinates under the mouse
         self.press = None  # screen position of a left-button press inside the plot
         self.pending = None  # ("x", col) | ("y", row) | ("point", col, row)
@@ -74,13 +74,16 @@ class App:
 
     def save(self) -> None:
         self.message = f"saved {self.doc.save().name}"
+        self.failed = False
         self.modified = False
 
     def export(self) -> None:
         try:
             self.message = f"wrote {self.doc.export().name}"
+            self.failed = False
         except Exception as e:  # show, don't crash the GUI
-            self.message = f"export failed: {e}"
+            self.message = f"Not exported: {e}"
+            self.failed = True
         self.dirty = True  # export classifies with the current colours
 
     def classify(self) -> None:
@@ -159,7 +162,10 @@ class App:
             self.export()
         imgui.set_item_tooltip("Ctrl+E: write the classified GeoTIFF")
         if self.message:
+            color = RED if self.failed else imgui.get_style_color_vec4(imgui.Col_.text)
+            imgui.push_style_color(imgui.Col_.text, color)
             imgui.text_wrapped(self.message)
+            imgui.pop_style_color()
         imgui.separator()
 
         imgui.text("Tool")
@@ -267,15 +273,11 @@ class App:
         key = (p.crs, p.target_crs, p.cell_size, str(p.xticks), str(p.yticks), str(p.points))
         if key != self._geo_key:
             self._geo_key = key
-            g = self.doc.gcps()
             try:
-                CRS.from_user_input(p.crs)
-                if len(g) < 3:
-                    raise ValueError("need at least 3 GCPs")
-                src, dst = self.doc.crs()
-                self._geo_info = f"{len(g)} GCPs -> {dst.name}, cell {self.doc.cell_size():.6g}"
+                g, _, dst, cell = self.doc.georef()
+                self._geo_info = f"{len(g)} GCPs -> {dst.name}, cell {cell:.6g}"
             except Exception as e:
-                self._geo_info = f"{len(g)} GCPs: {e}"
+                self._geo_info = str(e)
         return self._geo_info
 
     @property
