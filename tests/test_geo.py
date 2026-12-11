@@ -98,7 +98,7 @@ def test_document_roundtrip_and_export(tmp_path, synthetic):
 
 def test_project_ignores_unknown_keys(tmp_path):
     f = tmp_path / "x.pia.toml"
-    f.write_text('image = "a.png"\neps = 7.5\nfuture = 1\n')
+    f.write_text('image = "a.png"\neps = 7.5\nmask = "auto"\nmask_add = []\n')
     p = project.load(f)
     assert p.image == "a.png" and p.eps == 7.5
 

@@ -46,23 +46,16 @@ class Document:
         """Apply the project colours to the classifier."""
         self.classes = [list(c) for c in self.project.colors]
         self.classifier.seeds(np.array(self.classes).reshape(-1, 3))
-        self._labels = self._base = self._mask = self._result = None
+        self.reset()
+
+    def reset(self) -> None:
+        """Drop the derived rasters; needed after a change of eps."""
+        self._labels = self._mask = self._result = None
 
     @property
     def stale(self) -> bool:
         """Colours changed since the last classify()."""
         return self.classes != self.project.colors
-
-    # --- changes; each invalidates what depends on it
-
-    def eps_changed(self) -> None:
-        self._labels = self._base = self._mask = self._result = None
-
-    def mask_changed(self) -> None:
-        self._base = self._mask = self._result = None
-
-    def edits_changed(self) -> None:
-        self._mask = self._result = None
 
     # --- derived rasters, computed on demand
 
@@ -74,10 +67,8 @@ class Document:
 
     @property
     def mask(self) -> NDArray[np.bool_]:
-        if self._base is None:
-            self._base = mask.METHODS[self.project.mask](self.labels)
         if self._mask is None:
-            self._mask = mask.edit(self._base, self.project.mask_add, self.project.mask_sub)
+            self._mask = mask.auto(self.labels)
         return self._mask
 
     @property

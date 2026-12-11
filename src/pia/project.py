@@ -14,9 +14,6 @@ class Project:
     image: str = ""
     colors: list[list[int]] = field(default_factory=list)  # seed RGB, class = index + 1
     eps: float = 10.0  # ΔE00 threshold
-    mask: str = "auto"  # name in mask.METHODS
-    mask_add: list[list[list[float]]] = field(default_factory=list)  # polygons [[col, row], ...]
-    mask_sub: list[list[list[float]]] = field(default_factory=list)
     crs: str = "EPSG:4326"  # CRS of the GCP coordinates
     target_crs: str = ""  # empty: automatic
     cell_size: float = 0.0  # 0: automatic

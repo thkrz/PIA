@@ -54,8 +54,10 @@ def test_synthetic_map(synthetic):
     assert (result == truth).mean() > 0.99
 
 
-def test_mask_edit():
-    base = np.zeros((10, 10), dtype=bool)
-    m = mask.edit(base, add=[[(0, 0), (10, 0), (10, 10), (0, 10)]], sub=[[(0, 0), (5, 0), (5, 10), (0, 10)]])
-    assert m[:, 5:].all() and not m[:, :5].any()
-    assert (mask.none(np.zeros((2, 3), np.uint8))).all()
+def test_residual():
+    rgb = np.array([[COLORS[0], COLORS[1], [0, 0, 0]]], dtype=np.uint8)
+    c = classify.Classifier(rgb)
+    c.seeds(COLORS)
+    r = c.residual(np.array([[1, 0, 2]], dtype=np.uint8))
+    assert r[0, 0] == 0 and np.isnan(r[0, 1])
+    assert r[0, 2] > c.nearest(0, 2)[1]  # distance to the assigned, not the nearest seed

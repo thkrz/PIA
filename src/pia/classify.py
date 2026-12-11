@@ -35,6 +35,7 @@ class Classifier:
             self._dist = np.full(len(self._lab), np.inf)
             return
         d = ciede2000(self._lab[:, None, :], srgb_to_lab(seeds)[None, :, :])
+        self._all = d
         self._nearest = (d.argmin(axis=1) + 1).astype(np.uint8)
         self._dist = d.min(axis=1)
 
@@ -47,6 +48,13 @@ class Classifier:
         """Nearest seed label and its ΔE00 for one pixel."""
         i = self._inverse[row * self.shape[1] + col]
         return int(self._nearest[i]), float(self._dist[i])
+
+    def residual(self, labels: NDArray[np.uint8]) -> NDArray[np.float64]:
+        """ΔE00 between each pixel and the seed of its label; NaN where the label is 0."""
+        out = np.full(self.shape, np.nan)
+        m = labels > 0
+        out[m] = self._all[self._inverse.reshape(self.shape)[m], labels[m] - 1]
+        return out
 
 
 def pick(rgb: NDArray[np.uint8], row: int, col: int, radius: int = 2) -> NDArray[np.uint8]:

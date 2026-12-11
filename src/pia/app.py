@@ -11,7 +11,7 @@ from imgui_bundle import hello_imgui, imgui, immapp, implot
 from imgui_bundle.imgui import ImVec2, ImVec4
 from pyproj import CRS
 
-from . import classify, geo, mask
+from . import classify, geo
 from .document import Document
 
 TOOLS = [  # name, key, label, hint
@@ -20,14 +20,12 @@ TOOLS = [  # name, key, label, hint
     ("x", imgui.Key.x, "X tick", "click a vertical graticule line or tick, then enter its X / longitude"),
     ("y", imgui.Key.y, "Y tick", "click a horizontal graticule line or tick, then enter its Y / latitude"),
     ("point", imgui.Key.p, "Point", "click a point of known X and Y"),
-    ("add", imgui.Key.a, "Mask +", "click vertices; Enter adds the polygon to the mask, Backspace removes a vertex"),
-    ("sub", imgui.Key.s, "Mask -", "click vertices; Enter cuts the polygon from the mask, Backspace removes a vertex"),
 ]
-VIEWS = ["Image", "Classes", "Result"]
+VIEWS = ["Image", "Classes", "Result", "Residual"]
+RESIDUAL_MAX = 20.0  # ΔE00 at the top of the colour scale; fixed, so maps are comparable
 UNCLASSIFIED = (255, 0, 255)
 
 RED = ImVec4(0.9, 0.2, 0.2, 1)
-GREEN = ImVec4(0.2, 0.85, 0.3, 1)
 YELLOW = ImVec4(1, 0.85, 0.1, 1)
 CYAN = ImVec4(0.1, 0.85, 0.95, 1)
 
@@ -52,19 +50,19 @@ class App:
         self.tool = "view"
         self.view = 1 if doc.project.colors else 0
         self.dim = True  # darken outside the mask
-        self.loupe = True  # magnifier window
-        self.texture = None
-        self.shown = None  # RGBA array currently in the texture
-        self.loupe_texture = None
-        self.loupe_key = None  # (col, row) shown in the magnifier
-        self.loupe_cursor = None  # exact cursor position for the magnifier
-        self.dirty = True
+        self.compare = False  # original beside the current view
+        self.textures = []  # one per plot, left to right
+        self.panel = 0  # plot the cursor was last in
+        self.residual = None  # ΔE00 image of the residual view
+        self.residual_info = ""
+        h, w = doc.shape
+        self.limits = [implot.BoxedValue(v) for v in (0, w, 0, h)]  # shared by all plots
         self.fit = True
+        self.dirty = True
         self.modified = False
         self.message = ""
         self.cursor = None  # (x, y) pixel coordinates under the mouse
         self.press = None  # screen position of a left-button press inside the plot
-        self.poly: list[list[float]] = []
         self.pending = None  # ("x", col) | ("y", row) | ("point", col, row)
         self.open_popup = False
         self.inputs = ["", ""]
@@ -73,13 +71,6 @@ class App:
         self._geo_info = ""
 
     # --- state changes
-
-    def changed(self, what: str | None = None) -> None:
-        """Mark the project modified; what in {eps, mask, edits} invalidates derived rasters."""
-        if what:
-            getattr(self.doc, f"{what}_changed")()
-            self.dirty = True
-        self.modified = True
 
     def save(self) -> None:
         self.message = f"saved {self.doc.save().name}"
@@ -111,8 +102,6 @@ class App:
         self.image_plot()
         self.status_line()
         imgui.end_child()
-        if self.loupe:
-            self.magnifier()
         self.coordinate_popup()
 
     def shortcuts(self) -> None:
@@ -133,26 +122,29 @@ class App:
             return
         for name, key, *_ in TOOLS:
             if imgui.is_key_pressed(key, False):
-                self.set_tool(name)
+                self.tool = name
         if imgui.is_key_pressed(imgui.Key.r, False):
             self.classify()
-        for i, key in enumerate([imgui.Key._1, imgui.Key._2, imgui.Key._3]):
+        for i, key in enumerate([imgui.Key._1, imgui.Key._2, imgui.Key._3, imgui.Key._4]):
             if imgui.is_key_pressed(key, False):
                 self.set_view(i)
-        if self.poly:
-            if imgui.is_key_pressed(imgui.Key.backspace):
-                self.poly.pop()
-            if imgui.is_key_pressed(imgui.Key.enter) or imgui.is_key_pressed(imgui.Key.keypad_enter):
-                self.close_polygon()
-
-    def set_tool(self, name: str) -> None:
-        self.tool = name
-        self.poly = []
+        if imgui.is_key_pressed(imgui.Key.v, False):
+            self.set_compare(not self.compare)
 
     def set_view(self, i: int) -> None:
         if i != self.view:
             self.view = i
             self.dirty = True
+
+    def set_compare(self, on: bool) -> None:
+        self.compare = on
+        self.dirty = True
+        # the plots change size: keep a zoomed-in spot, but refit if the whole image was visible
+        h, w = self.doc.shape
+        x0, x1, y0, y1 = (b.value for b in self.limits)
+        self.fit = x0 <= 0 and x1 >= w or y0 <= 0 and y1 >= h
+        if on and self.view == 0:
+            self.view = 2
 
     # --- side panel
 
@@ -173,23 +165,25 @@ class App:
         imgui.text("Tool")
         for name, key, label, hint in TOOLS:
             if imgui.radio_button(f"{label} [{imgui.get_key_name(key)}]", self.tool == name):
-                self.set_tool(name)
+                self.tool = name
             imgui.set_item_tooltip(hint)
         imgui.text("View")
         for i, label in enumerate(VIEWS):
-            if i:
-                imgui.same_line()
-            if imgui.radio_button(f"{label}##view", self.view == i):
+            if i % 2:
+                imgui.same_line(hello_imgui.em_size(9))
+            if imgui.radio_button(f"{label} [{i + 1}]##view", self.view == i):
                 self.set_view(i)
+        if self.view == 3 and self.residual_info:
+            imgui.text_wrapped(self.residual_info)
+        ch, on = imgui.checkbox("Compare with original [V]", self.compare)
+        if ch:
+            self.set_compare(on)
         ch, self.dim = imgui.checkbox("Dim outside mask", self.dim)
         if ch:
             self.dirty = True
-        _, self.loupe = imgui.checkbox("Magnifier window", self.loupe)
 
         if imgui.collapsing_header("Classes", imgui.TreeNodeFlags_.default_open):
             self.classes_panel()
-        if imgui.collapsing_header("Mask", imgui.TreeNodeFlags_.default_open):
-            self.mask_panel()
         if imgui.collapsing_header("Georeference", imgui.TreeNodeFlags_.default_open):
             self.georef_panel()
 
@@ -201,7 +195,8 @@ class App:
         )
         if ch:
             p.eps = min(max(eps, 0.0), 100.0)
-            self.changed("eps")
+            self.doc.reset()
+            self.dirty = self.modified = True
         action = None
         for i, c in enumerate(p.colors):
             imgui.push_id(i)
@@ -223,7 +218,7 @@ class App:
                 p.colors.pop(i)
             else:
                 p.colors[i - 1], p.colors[i] = p.colors[i], p.colors[i - 1]
-            self.changed()
+            self.modified = True
         stale = self.doc.stale
         if stale:
             imgui.push_style_color(imgui.Col_.button, ImVec4(0.75, 0.45, 0.05, 1))
@@ -232,28 +227,6 @@ class App:
         if stale:
             imgui.pop_style_color()
             imgui.set_item_tooltip("colours changed since the last classification")
-
-    def mask_panel(self) -> None:
-        p = self.p
-        if imgui.begin_combo("Method", p.mask):
-            for name in mask.METHODS:
-                if imgui.selectable(name, name == p.mask)[0] and name != p.mask:
-                    p.mask = name
-                    self.changed("mask")
-            imgui.end_combo()
-        for label, polys in (("added", p.mask_add), ("cut", p.mask_sub)):
-            imgui.push_id(label)
-            imgui.text(f"{len(polys)} polygon(s) {label}")
-            if polys:
-                imgui.same_line()
-                if imgui.small_button("undo"):
-                    polys.pop()
-                    self.changed("edits")
-                imgui.same_line()
-                if imgui.small_button("clear"):
-                    polys.clear()
-                    self.changed("edits")
-            imgui.pop_id()
 
     def georef_panel(self) -> None:
         p = self.p
@@ -265,12 +238,12 @@ class App:
             imgui.set_item_tooltip(hint)
             if ch:
                 setattr(p, attr, v.strip())
-                self.changed()
+                self.modified = True
         ch, v = imgui.input_float("Cell size", p.cell_size, 0, 0, "%.6g")
         imgui.set_item_tooltip("output pixel size in target units; 0: automatic")
         if ch:
             p.cell_size = max(v, 0.0)
-            self.changed()
+            self.modified = True
         imgui.text_wrapped(self.geo_info())
 
         rows = [("x", i, f"X {v:g} @ col {c:.1f}") for i, (c, v) in enumerate(p.xticks)]
@@ -287,7 +260,7 @@ class App:
             imgui.pop_id()
         if delete:
             lists[delete[0]].pop(delete[1])
-            self.changed()
+            self.modified = True
 
     def geo_info(self) -> str:
         p = self.p
@@ -315,94 +288,89 @@ class App:
         doc, colors = self.doc, np.array(self.doc.classes, dtype=np.uint8).reshape(-1, 3)
         rgb = doc.rgb
         if self.view == 1 and len(colors):
-            rgb = np.vstack([UNCLASSIFIED, colors]).astype(np.uint8)[doc.labels]
+            rgb = np.where(doc.mask[..., None], np.vstack([UNCLASSIFIED, colors]).astype(np.uint8)[doc.labels], rgb)
         elif self.view == 2 and len(colors):
             rgb = np.where(doc.mask[..., None], np.vstack([(255, 255, 255), colors]).astype(np.uint8)[doc.result], rgb)
+        elif self.view == 3 and len(colors):
+            rgb = self.residual_rgb()
         if self.dim and len(colors):
             rgb = np.where(doc.mask[..., None], rgb, (rgb * 0.35).astype(np.uint8))
-        alpha = np.full(rgb.shape[:2] + (1,), 255, dtype=np.uint8)
-        return np.ascontiguousarray(np.concatenate([rgb, alpha], axis=2))
+        return rgb
+
+    def residual_rgb(self) -> np.ndarray:
+        """ΔE00 between the original and the assigned legend colour, on a colour scale."""
+        doc = self.doc
+        self.residual = doc.classifier.residual(doc.result)
+        valid = doc.result > 0
+        if not valid.any():
+            self.residual_info = "nothing classified"
+            return doc.rgb
+        filled = (doc.labels[valid] == 0).mean()
+        self.residual_info = f"median ΔE {np.median(self.residual[valid]):.1f}, {filled:.1%} filled by neighbours"
+        lut = [implot.sample_colormap(i / 255, implot.Colormap_.viridis) for i in range(256)]
+        lut = (np.array([(c.x, c.y, c.z) for c in lut]) * 255).astype(np.uint8)
+        i = np.clip(np.nan_to_num(self.residual) / RESIDUAL_MAX * 255, 0, 255).astype(np.uint8)
+        return np.where(valid[..., None], lut[i], doc.rgb)
 
     def image_plot(self) -> None:
-        if self.dirty or self.texture is None:
-            self.shown = self.display()
-            self.texture = hello_imgui.create_texture_gpu_from_rgba_data(self.shown)
-            self.loupe_key = None
+        if self.dirty:
+            images = [self.doc.rgb, self.display()] if self.compare else [self.display()]
+            images = [np.dstack([im, np.full(im.shape[:2], 255, np.uint8)]) for im in images]
+            self.textures = [hello_imgui.create_texture_gpu_from_rgba_data(im) for im in images]
+            self.panel = min(self.panel, len(self.textures) - 1)
             self.dirty = False
-        h, w = self.doc.shape
+        scale = self.view == 3 and bool(self.doc.classes)
+        bar = hello_imgui.em_size(5) if scale else 0
+        avail = imgui.get_content_region_avail()
+        gap = imgui.get_style().item_spacing.x
+        n = len(self.textures)
+        size = ImVec2(
+            (avail.x - bar - gap * (n - 1 + scale)) / n,
+            avail.y - imgui.get_frame_height_with_spacing(),
+        )
         if self.fit:
             implot.set_next_axes_to_fit()
             self.fit = False
-        size = ImVec2(-1, -imgui.get_frame_height_with_spacing())
+        cursor = None
+        for i, texture in enumerate(self.textures):
+            if i:
+                imgui.same_line()
+            cursor = self.plot(i, texture, size) or cursor
+        self.cursor = cursor
+        if imgui.is_mouse_released(imgui.MouseButton_.left):
+            self.press = None
+        if scale:
+            imgui.same_line()
+            implot.colormap_scale("ΔE00", 0, RESIDUAL_MAX, ImVec2(bar, size.y), cmap=implot.Colormap_.viridis)
+
+    def plot(self, i: int, texture, size: ImVec2) -> tuple[float, float] | None:
+        """Draw panel i; returns the cursor position if the mouse is in it."""
+        h, w = self.doc.shape
+        cursor = None
         flags = implot.Flags_.equal | implot.Flags_.no_legend | implot.Flags_.no_mouse_text
         if self.tool != "view":
             flags |= implot.Flags_.crosshairs
-        if not implot.begin_plot("##map", size, flags):
-            return
+        if not implot.begin_plot(f"##map{i}", size, flags):
+            return None
         implot.setup_axes("", "", 0, implot.AxisFlags_.invert)
+        implot.setup_axis_links(implot.ImAxis_.x1, *self.limits[:2])
+        implot.setup_axis_links(implot.ImAxis_.y1, *self.limits[2:])
         implot.plot_image(
             "##image",
-            imgui.ImTextureRef(self.texture.texture_id()),
+            imgui.ImTextureRef(texture.texture_id()),
             implot.Point(0, 0),
             implot.Point(w, h),
             uv0=ImVec2(0, 1),
             uv1=ImVec2(1, 0),
         )
         self.overlays()
-        self.mouse()
+        if self.cursor and i != self.panel:  # same place in the other panel
+            implot.plot_scatter("##twin", *xy([self.cursor]), spec(RED, marker=implot.Marker_.plus, marker_size=10))
+        if implot.is_plot_hovered():
+            self.panel = i
+            cursor = self.mouse()
         implot.end_plot()
-
-    def magnifier(self, r: int = 10, scale: int = 12) -> None:
-        """Movable window with the enlarged (2r+1)^2 pixel neighbourhood of the cursor."""
-        # follow the cursor; otherwise stay where it was last (and redraw if the view changed)
-        self.loupe_cursor = self.cursor or self.loupe_cursor
-        if self.loupe_cursor:
-            col, row = math.floor(self.loupe_cursor[0]), math.floor(self.loupe_cursor[1])
-            if self.loupe_key != (col, row):
-                self.loupe_texture = hello_imgui.create_texture_gpu_from_rgba_data(self.loupe_image(col, row, r, scale))
-                self.loupe_key = (col, row)
-        size = (2 * r + 1) * scale
-        vp = imgui.get_main_viewport()
-        imgui.set_next_window_pos(ImVec2(vp.pos.x + vp.size.x - size - 40, vp.pos.y + 40), imgui.Cond_.first_use_ever)
-        flags = imgui.WindowFlags_.always_auto_resize | imgui.WindowFlags_.no_scrollbar
-        visible, self.loupe = imgui.begin("Magnifier", self.loupe, flags)
-        if visible:
-            if self.loupe_texture is None or self.loupe_key is None:
-                imgui.dummy(ImVec2(size, size))
-            else:
-                imgui.image(imgui.ImTextureRef(self.loupe_texture.texture_id()), ImVec2(size, size))
-                self.loupe_marks(imgui.get_item_rect_min(), r, scale)
-            if self.loupe_cursor:
-                imgui.text(f"{self.loupe_cursor[0]:.1f}, {self.loupe_cursor[1]:.1f}")
-            else:
-                imgui.text_disabled("move over the map")
-        imgui.end()
-
-    def loupe_image(self, col: int, row: int, r: int, scale: int) -> np.ndarray:
-        h, w = self.doc.shape
-        n = 2 * r + 1
-        patch = np.full((n, n, 4), (40, 40, 40, 255), dtype=np.uint8)  # beyond the image edge
-        r0, c0 = row - r, col - r
-        rs, cs = slice(max(r0, 0), min(r0 + n, h)), slice(max(c0, 0), min(c0 + n, w))
-        if rs.start < rs.stop and cs.start < cs.stop:
-            patch[rs.start - r0 : rs.stop - r0, cs.start - c0 : cs.stop - c0] = self.shown[rs, cs]
-        return np.ascontiguousarray(patch.repeat(scale, axis=0).repeat(scale, axis=1))
-
-    def loupe_marks(self, o: ImVec2, r: int, scale: int) -> None:
-        """Outline the pixel under the cursor and cross the exact (sub-pixel) position."""
-        x, y = self.loupe_cursor
-        col, row = self.loupe_key
-        size = (2 * r + 1) * scale
-        dl = imgui.get_window_draw_list()
-        black, white = imgui.get_color_u32(ImVec4(0, 0, 0, 1)), imgui.get_color_u32(ImVec4(1, 1, 1, 1))
-        a = ImVec2(o.x + r * scale, o.y + r * scale)
-        b = ImVec2(a.x + scale, a.y + scale)
-        dl.add_rect(a, b, black, thickness=3)
-        dl.add_rect(a, b, white, thickness=1)
-        cx = o.x + (x - col + r) * scale
-        cy = o.y + (y - row + r) * scale
-        dl.add_line(ImVec2(cx, o.y), ImVec2(cx, o.y + size), black, 1)
-        dl.add_line(ImVec2(o.x, cy), ImVec2(o.x + size, cy), black, 1)
+        return cursor
 
     def overlays(self) -> None:
         p = self.p
@@ -422,25 +390,17 @@ class App:
         g = np.array(self.doc.gcps(), dtype=float).reshape(-1, 4)
         if len(g):
             implot.plot_scatter("##gcp", *xy(g), spec(YELLOW, marker=implot.Marker_.cross, marker_size=6))
-        for polys, color in ((p.mask_add, GREEN), (p.mask_sub, RED)):
-            for i, poly in enumerate(polys):
-                implot.plot_line(f"##poly{id(polys)}{i}", *xy(poly), spec(color, flags=implot.LineFlags_.loop))
-        if self.poly:
-            pts = self.poly + ([list(self.cursor)] if self.cursor else [])
-            color = GREEN if self.tool == "add" else RED
-            implot.plot_line("##edit", *xy(pts), spec(color, marker=implot.Marker_.circle, marker_size=3))
 
-    def mouse(self) -> None:
-        hovered = implot.is_plot_hovered()
+    def mouse(self) -> tuple[float, float]:
+        """Handle clicks in the hovered plot; returns the cursor position."""
         mp = implot.get_plot_mouse_pos()
-        self.cursor = (mp.x, mp.y) if hovered else None
-        if hovered and imgui.is_mouse_clicked(imgui.MouseButton_.left):
+        if imgui.is_mouse_clicked(imgui.MouseButton_.left):
             self.press = imgui.get_mouse_pos()
         if self.press is not None and imgui.is_mouse_released(imgui.MouseButton_.left):
             q = imgui.get_mouse_pos()
-            if hovered and math.hypot(q.x - self.press.x, q.y - self.press.y) < 4:
+            if math.hypot(q.x - self.press.x, q.y - self.press.y) < 4:
                 self.click(mp.x, mp.y)
-            self.press = None
+        return mp.x, mp.y
 
     def click(self, x: float, y: float) -> None:
         h, w = self.doc.shape
@@ -449,21 +409,13 @@ class App:
         match self.tool:
             case "color" if inside:
                 self.p.colors.append(classify.pick(self.doc.rgb, row, col).tolist())
-                self.changed()
+                self.modified = True
             case "x":
                 self.ask(("x", x))
             case "y":
                 self.ask(("y", y))
             case "point":
                 self.ask(("point", x, y))
-            case "add" | "sub":
-                self.poly.append([x, y])
-
-    def close_polygon(self) -> None:
-        if len(self.poly) >= 3:
-            (self.p.mask_add if self.tool == "add" else self.p.mask_sub).append(self.poly)
-            self.changed("edits")
-        self.poly = []
 
     def status_line(self) -> None:
         hint = next(t[3] for t in TOOLS if t[0] == self.tool)
@@ -480,6 +432,8 @@ class App:
                 k, d = self.doc.classifier.nearest(row, col)
                 s += f"   class {k}" if d < self.p.eps else f"   unclassified, nearest {k}"
                 s += f"  ΔE {d:.1f}"
+                if self.view == 3 and self.doc.result[row, col]:
+                    s += f"   residual {self.residual[row, col]:.1f} to class {self.doc.result[row, col]}"
         imgui.text(s)
         imgui.same_line()
         imgui.text_disabled("   " + hint)
@@ -530,7 +484,7 @@ class App:
                         self.p.yticks.append([row, v[0]])
                     case ("point", col, row):
                         self.p.points.append([col, row, v[0], v[1]])
-                self.changed()
+                self.modified = True
                 imgui.close_current_popup()
         imgui.end_popup()
 
@@ -545,7 +499,9 @@ def main(argv: list[str] | None = None) -> int:
     rp.callbacks.show_gui = app.gui
     rp.app_window_params.window_title = f"PIA - {app.doc.project.image}"
     rp.app_window_params.window_geometry.size = (1400, 900)
-    # one settings file (window positions, e.g. the magnifier) for all maps: ~/.config/pia/pia.ini
+    # textures must be freed while the OpenGL context exists, else Python crashes on exit
+    rp.callbacks.before_exit = lambda: app.textures.clear()
+    # one settings file (panel width) for all maps: ~/.config/pia/pia.ini
     rp.ini_folder_type = hello_imgui.IniFolderType.app_user_config_folder
     rp.ini_filename = "pia/pia.ini"
     rp.ini_filename_use_app_window_title = False
