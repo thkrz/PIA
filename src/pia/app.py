@@ -52,11 +52,12 @@ class App:
         self.tool = "view"
         self.view = 1 if doc.project.colors else 0
         self.dim = True  # darken outside the mask
-        self.loupe = True  # magnifier next to the cursor while a picking tool is active
+        self.loupe = True  # magnifier window
         self.texture = None
         self.shown = None  # RGBA array currently in the texture
         self.loupe_texture = None
-        self.loupe_key = None
+        self.loupe_key = None  # (col, row) shown in the magnifier
+        self.loupe_cursor = None  # exact cursor position for the magnifier
         self.dirty = True
         self.fit = True
         self.modified = False
@@ -110,6 +111,8 @@ class App:
         self.image_plot()
         self.status_line()
         imgui.end_child()
+        if self.loupe:
+            self.magnifier()
         self.coordinate_popup()
 
     def shortcuts(self) -> None:
@@ -181,7 +184,7 @@ class App:
         ch, self.dim = imgui.checkbox("Dim outside mask", self.dim)
         if ch:
             self.dirty = True
-        _, self.loupe = imgui.checkbox("Magnifier", self.loupe)
+        _, self.loupe = imgui.checkbox("Magnifier window", self.loupe)
 
         if imgui.collapsing_header("Classes", imgui.TreeNodeFlags_.default_open):
             self.classes_panel()
@@ -192,10 +195,12 @@ class App:
 
     def classes_panel(self) -> None:
         p = self.p
-        ch, eps = imgui.slider_float("ΔE00 max", p.eps, 0.0, 50.0, "%.1f")
-        imgui.set_item_tooltip("colours further than this from every class stay unclassified (magenta)")
+        ch, eps = imgui.slider_float("ΔE00 max", p.eps, 0.0, 50.0, "%.2f")
+        imgui.set_item_tooltip(
+            "colours further than this from every class stay unclassified (magenta)\nCtrl+click to type a value"
+        )
         if ch:
-            p.eps = eps
+            p.eps = min(max(eps, 0.0), 100.0)
             self.changed("eps")
         action = None
         for i, c in enumerate(p.colors):
@@ -345,46 +350,59 @@ class App:
         )
         self.overlays()
         self.mouse()
-        if self.loupe and self.cursor and self.tool != "view":
-            self.magnifier()
         implot.end_plot()
 
     def magnifier(self, r: int = 10, scale: int = 12) -> None:
-        """Enlarged (2r+1)^2 pixel neighbourhood of the cursor, drawn beside it."""
-        x, y = self.cursor
-        col, row = math.floor(x), math.floor(y)
-        if self.loupe_key != (col, row):
-            h, w = self.doc.shape
-            n = 2 * r + 1
-            patch = np.full((n, n, 4), (40, 40, 40, 255), dtype=np.uint8)
-            r0, c0 = row - r, col - r
-            rs, cs = slice(max(r0, 0), min(r0 + n, h)), slice(max(c0, 0), min(c0 + n, w))
-            if rs.start < rs.stop and cs.start < cs.stop:
-                patch[rs.start - r0 : rs.stop - r0, cs.start - c0 : cs.stop - c0] = self.shown[rs, cs]
-            big = np.ascontiguousarray(patch.repeat(scale, axis=0).repeat(scale, axis=1))
-            self.loupe_texture = hello_imgui.create_texture_gpu_from_rgba_data(big)
-            self.loupe_key = (col, row)
+        """Movable window with the enlarged (2r+1)^2 pixel neighbourhood of the cursor."""
+        # follow the cursor; otherwise stay where it was last (and redraw if the view changed)
+        self.loupe_cursor = self.cursor or self.loupe_cursor
+        if self.loupe_cursor:
+            col, row = math.floor(self.loupe_cursor[0]), math.floor(self.loupe_cursor[1])
+            if self.loupe_key != (col, row):
+                self.loupe_texture = hello_imgui.create_texture_gpu_from_rgba_data(self.loupe_image(col, row, r, scale))
+                self.loupe_key = (col, row)
         size = (2 * r + 1) * scale
-        # beside the cursor, flipped to the other side near the plot edges
-        m = imgui.get_mouse_pos()
-        pos, psz = implot.get_plot_pos(), implot.get_plot_size()
-        gap = 24
-        ox = m.x + gap if m.x + gap + size < pos.x + psz.x else m.x - gap - size
-        oy = m.y + gap if m.y + gap + size < pos.y + psz.y else m.y - gap - size
-        dl = imgui.get_foreground_draw_list()
-        o, e = ImVec2(ox, oy), ImVec2(ox + size, oy + size)
-        dl.add_image(imgui.ImTextureRef(self.loupe_texture.texture_id()), o, e)
-        dl.add_rect(o, e, imgui.get_color_u32(ImVec4(1, 1, 1, 1)), thickness=1.5)
-        # the pixel under the cursor, and the exact cursor position (sub-pixel)
+        vp = imgui.get_main_viewport()
+        imgui.set_next_window_pos(ImVec2(vp.pos.x + vp.size.x - size - 40, vp.pos.y + 40), imgui.Cond_.first_use_ever)
+        flags = imgui.WindowFlags_.always_auto_resize | imgui.WindowFlags_.no_scrollbar
+        visible, self.loupe = imgui.begin("Magnifier", self.loupe, flags)
+        if visible:
+            if self.loupe_texture is None or self.loupe_key is None:
+                imgui.dummy(ImVec2(size, size))
+            else:
+                imgui.image(imgui.ImTextureRef(self.loupe_texture.texture_id()), ImVec2(size, size))
+                self.loupe_marks(imgui.get_item_rect_min(), r, scale)
+            if self.loupe_cursor:
+                imgui.text(f"{self.loupe_cursor[0]:.1f}, {self.loupe_cursor[1]:.1f}")
+            else:
+                imgui.text_disabled("move over the map")
+        imgui.end()
+
+    def loupe_image(self, col: int, row: int, r: int, scale: int) -> np.ndarray:
+        h, w = self.doc.shape
+        n = 2 * r + 1
+        patch = np.full((n, n, 4), (40, 40, 40, 255), dtype=np.uint8)  # beyond the image edge
+        r0, c0 = row - r, col - r
+        rs, cs = slice(max(r0, 0), min(r0 + n, h)), slice(max(c0, 0), min(c0 + n, w))
+        if rs.start < rs.stop and cs.start < cs.stop:
+            patch[rs.start - r0 : rs.stop - r0, cs.start - c0 : cs.stop - c0] = self.shown[rs, cs]
+        return np.ascontiguousarray(patch.repeat(scale, axis=0).repeat(scale, axis=1))
+
+    def loupe_marks(self, o: ImVec2, r: int, scale: int) -> None:
+        """Outline the pixel under the cursor and cross the exact (sub-pixel) position."""
+        x, y = self.loupe_cursor
+        col, row = self.loupe_key
+        size = (2 * r + 1) * scale
+        dl = imgui.get_window_draw_list()
         black, white = imgui.get_color_u32(ImVec4(0, 0, 0, 1)), imgui.get_color_u32(ImVec4(1, 1, 1, 1))
-        a = ImVec2(ox + r * scale, oy + r * scale)
+        a = ImVec2(o.x + r * scale, o.y + r * scale)
         b = ImVec2(a.x + scale, a.y + scale)
         dl.add_rect(a, b, black, thickness=3)
         dl.add_rect(a, b, white, thickness=1)
-        cx = ox + (x - col + r) * scale
-        cy = oy + (y - row + r) * scale
-        dl.add_line(ImVec2(cx, oy), ImVec2(cx, oy + size), black, 1)
-        dl.add_line(ImVec2(ox, cy), ImVec2(ox + size, cy), black, 1)
+        cx = o.x + (x - col + r) * scale
+        cy = o.y + (y - row + r) * scale
+        dl.add_line(ImVec2(cx, o.y), ImVec2(cx, o.y + size), black, 1)
+        dl.add_line(ImVec2(o.x, cy), ImVec2(o.x + size, cy), black, 1)
 
     def overlays(self) -> None:
         p = self.p
@@ -523,10 +541,15 @@ def main(argv: list[str] | None = None) -> int:
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         return 2
     app = App(Document(args[0]))
-    immapp.run(
-        app.gui,
-        window_title=f"PIA - {app.doc.project.image}",
-        window_size=(1400, 900),
-        with_implot=True,
-    )
+    rp = hello_imgui.RunnerParams()
+    rp.callbacks.show_gui = app.gui
+    rp.app_window_params.window_title = f"PIA - {app.doc.project.image}"
+    rp.app_window_params.window_geometry.size = (1400, 900)
+    # one settings file (window positions, e.g. the magnifier) for all maps: ~/.config/pia/pia.ini
+    rp.ini_folder_type = hello_imgui.IniFolderType.app_user_config_folder
+    rp.ini_filename = "pia/pia.ini"
+    rp.ini_filename_use_app_window_title = False
+    addons = immapp.AddOnsParams()
+    addons.with_implot = True
+    immapp.run(rp, addons)
     return 0

@@ -22,9 +22,11 @@ only for vector maps, since rendering adds in-between colours at every edge.
 Workflow in the window:
 
 1. **Pick colour** [C]: click each legend colour, in class order (class 1, 2, ...).
-   The colour is the median of a 5x5 patch. While a picking tool is active, a
-   magnifier beside the cursor outlines the pixel that will be hit.
-2. **Classify** [R], then tune **ΔE00 max** (the preview follows the slider):
+   The colour is the median of a 5x5 patch. The *Magnifier* window outlines
+   the pixel under the cursor; move it where you like, its position is kept
+   in `~/.config/pia/pia.ini`.
+2. **Classify** [R], then tune **ΔE00 max** (the preview follows the slider;
+   Ctrl+click it to type a value):
    pixels further from every legend colour stay unclassified (magenta in the
    *Classes* view) and are filled from their nearest classified neighbour.
    The status line shows ΔE under the cursor. Changing the colours marks the
