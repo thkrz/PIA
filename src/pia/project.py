@@ -14,6 +14,7 @@ class Project:
     image: str = ""
     colors: list[list[int]] = field(default_factory=list)  # seed RGB, class = index + 1
     eps: float = 10.0  # ΔE00 threshold
+    gap: int = 7  # pixels; the mask bridges lines up to twice as wide
     crs: str = "EPSG:4326"  # CRS of the GCP coordinates
     target_crs: str = ""  # empty: automatic
     cell_size: float = 0.0  # 0: automatic

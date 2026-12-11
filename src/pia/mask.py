@@ -4,16 +4,15 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import ndimage
 
-GAP = 3  # pixels; closing radius, bridges lines up to twice as wide
 
-
-def dilate(m: NDArray[np.bool_]) -> NDArray[np.bool_]:
-    """Grow m by a disk of radius GAP; or-ing shifted copies is much faster than scipy here."""
+def dilate(m: NDArray[np.bool_], radius: int) -> NDArray[np.bool_]:
+    """Grow m by a disk; or-ing shifted copies is much faster than scipy here."""
     out = np.zeros_like(m)
-    h = len(m)
-    for dy in range(GAP + 1):
-        row = m.copy()
-        for dx in range(1, int((GAP**2 - dy**2) ** 0.5) + 1):
+    row = m.copy()  # m widened by dx to both sides
+    h, dx = len(m), 0
+    for dy in range(radius, -1, -1):
+        while (dx + 1) ** 2 + dy**2 <= radius**2:
+            dx += 1
             row[:, dx:] |= m[:, :-dx]
             row[:, :-dx] |= m[:, dx:]
         out[dy:] |= row[: h - dy]
@@ -21,13 +20,16 @@ def dilate(m: NDArray[np.bool_]) -> NDArray[np.bool_]:
     return out
 
 
-def auto(labels: NDArray[np.uint8]) -> NDArray[np.bool_]:
-    """Largest connected region of classified pixels, after closing small gaps and filling holes."""
+def auto(labels: NDArray[np.uint8], gap: int) -> NDArray[np.bool_]:
+    """Largest connected region of classified pixels, after closing gaps and filling holes.
+
+    Closing with radius gap bridges lines up to twice as wide.
+    """
     if not labels.any():
         return np.zeros(labels.shape, dtype=bool)
     # pad so the closing does not erode at the image border and the background is connected
-    pad = 2 * GAP
-    m = ~dilate(~dilate(np.pad(labels > 0, pad)))
+    pad = 2 * gap + 1
+    m = ~dilate(~dilate(np.pad(labels > 0, pad), gap), gap)
     background, _ = ndimage.label(~m)
     m = background != background[0, 0]  # background regions not reaching the border are holes
     regions, n = ndimage.label(m)

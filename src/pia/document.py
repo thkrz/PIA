@@ -49,13 +49,36 @@ class Document:
         self.reset()
 
     def reset(self) -> None:
-        """Drop the derived rasters; needed after a change of eps."""
+        """Drop the derived rasters; needed after a change of eps or gap."""
         self._labels = self._mask = self._result = None
 
     @property
     def stale(self) -> bool:
         """Colours changed since the last classify()."""
         return self.classes != self.project.colors
+
+    def auto_eps(self) -> None:
+        """Set eps a little below the point where the mask leaks into the page."""
+        if self.stale:
+            self.classify()
+
+        def area(eps: float) -> int:
+            return int(mask.auto(self.classifier(eps), self.project.gap).sum())
+
+        # the area only grows with eps and jumps at the leak: bisect towards the larger increase
+        lo, hi = 0.0, 50.0
+        a, b = area(lo), area(hi)
+        while hi - lo > 0.25:
+            mid = (lo + hi) / 2
+            m = area(mid)
+            if b - m >= m - a:
+                lo, a = mid, m
+            else:
+                hi, b = mid, m
+        if lo < 2:
+            raise ValueError("the mask leaks at any ΔE00: is a class as white as the paper? See the README")
+        self.project.eps = round(lo - 2, 1)  # the leak often starts just before the jump
+        self.reset()
 
     # --- derived rasters, computed on demand
 
@@ -68,7 +91,7 @@ class Document:
     @property
     def mask(self) -> NDArray[np.bool_]:
         if self._mask is None:
-            self._mask = mask.auto(self.labels)
+            self._mask = mask.auto(self.labels, self.project.gap)
         return self._mask
 
     @property

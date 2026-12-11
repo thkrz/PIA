@@ -19,6 +19,11 @@ Get the image out of the PDF without resampling if it is a raster
 (`pdfimages -png article.pdf fig`); render the page (`pdftoppm -r 300 -png`)
 only for vector maps, since rendering adds in-between colours at every edge.
 
+If text or a frame touches the map, erase a white margin around the map in an
+image editor first; keep the legend and the coordinate ticks. If white is
+itself a class, fill all the paper outside the map with a colour that is not in
+the map instead, else the mask covers the whole page.
+
 Workflow in the window:
 
 1. **Pick colour** [C]: click each legend colour, in class order (class 1, 2, ...).
@@ -30,9 +35,13 @@ Workflow in the window:
    *Classes* view) and are filled from their nearest classified neighbour.
    The status line shows ΔE under the cursor. Changing the colours marks the
    Classify button; nothing is reclassified until you press it.
+   **Auto** sets the highest value that keeps the mask on the map, usually a
+   good start.
 3. The map area is found automatically: the largest connected classified
-   region, after closing small gaps and filling holes. Everything else (legend,
+   region, after closing gaps and filling holes. Everything else (legend,
    margins) is dimmed and becomes nodata. The mask follows ΔE00 max.
+   If thick lines cut the map apart, raise **Gap**: lines up to about twice
+   as wide are bridged.
 4. **Georeference**: set the CRS of the coordinates you will type
    (default EPSG:4326). Click graticule lines with **X tick** [X] and
    **Y tick** [Y]; every X tick is combined with every Y tick into a GCP.

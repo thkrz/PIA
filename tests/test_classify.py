@@ -1,6 +1,9 @@
 import numpy as np
+import pytest
+from PIL import Image
 
 from pia import classify, mask
+from pia.document import Document
 from conftest import COLORS
 
 
@@ -47,11 +50,35 @@ def test_synthetic_map(synthetic):
     c = classify.Classifier(rgb)
     c.seeds(COLORS)
     labels = c(10.0)
-    m = mask.auto(labels)
+    m = mask.auto(labels, 7)
     inside = truth > 0
     assert (m == inside).mean() > 0.995  # legend dropped, road and label filled in
     result = classify.fill(labels, m)
     assert (result == truth).mean() > 0.99
+
+
+def test_gap():
+    labels = np.ones((60, 60), dtype=np.uint8)
+    labels[:, 30:40] = 0  # a 10 px line from edge to edge splits the map
+    assert not mask.auto(labels, 3)[30, 35]
+    assert mask.auto(labels, 7)[30, 35]
+    assert (mask.auto(labels, 0)[0] == [True] * 30 + [False] * 30).all()
+
+
+def test_auto_eps(synthetic, tmp_path):
+    rgb, truth = synthetic
+    Image.fromarray(rgb).save(tmp_path / "a.png")
+    doc = Document(tmp_path / "a.png")
+    doc.project.colors = COLORS.tolist()
+    doc.auto_eps()
+    inside = truth > 0
+    assert (doc.mask == inside).mean() > 0.99
+    doc.project.eps += 4
+    doc.reset()
+    assert doc.mask.mean() > 0.95  # leaked
+    doc.project.colors.append([255, 255, 255])  # the paper is a class: no value works
+    with pytest.raises(ValueError, match="paper"):
+        doc.auto_eps()
 
 
 def test_residual():

@@ -101,6 +101,16 @@ class App:
         if self.view == 0:
             self.set_view(1)
 
+    def auto_eps(self) -> None:
+        try:
+            self.doc.auto_eps()
+            self.message = ""
+            self.modified = True
+        except ValueError as e:
+            self.message = f"Auto: {e}"
+            self.failed = True
+        self.dirty = True
+
     # --- frame
 
     def gui(self) -> None:
@@ -210,6 +220,18 @@ class App:
         )
         if ch:
             p.eps = min(max(eps, 0.0), 100.0)
+            self.doc.reset()
+            self.dirty = self.modified = True
+        imgui.same_line()
+        imgui.begin_disabled(not p.colors)
+        if imgui.small_button("Auto"):
+            self.auto_eps()
+        imgui.end_disabled()
+        imgui.set_item_tooltip("highest value that keeps the mask on the map")
+        ch, gap = imgui.input_int("Gap (px)", p.gap)
+        imgui.set_item_tooltip("the mask bridges lines up to about twice as wide")
+        if ch:
+            p.gap = min(max(gap, 0), 15)
             self.doc.reset()
             self.dirty = self.modified = True
         action = None
